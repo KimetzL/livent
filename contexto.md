@@ -1,128 +1,103 @@
-# Liven't: Especificación del Proyecto
+# Liven't: Especificacion del Proyecto
 
 **Nombre de la app:** Liven't
-**Subtítulo sugerido (si se publica en App Store):** Liven't: Photo & Video Shrink
-**Nombre de repositorio recomendado:** `livent` (evitar apóstrofos en rutas y URLs)
+**Nombre de repositorio recomendado:** `livent` (evitar apostrofos en rutas y URLs)
+**Visibilidad del repositorio:** Publico (aprovecha runners `macos` gratuitos en GitHub Actions sin depender de la cuota de repositorios privados)
 
 ## 1. Contexto y Problema
-- Las apps comerciales tipo **Cleanup** prometen ahorrar espacio comprimiendo vídeos, pero se ha confirmado en pruebas reales que **borran los metadatos** (fecha original y ubicación GPS), lo que desordena la galería y rompe el mapa.
-- Si ya se comprimió algún archivo con Cleanup, se debe recuperar el original desde **Eliminado recientemente** en la app Fotos (donde permanece 30 días) y borrar la copia sin metadatos.
-- **Objetivo principal:** Disponer de una herramienta gratuita (0 €), de uso personal y ejecutada directamente en el iPhone sin depender de un Mac ni de pagar la cuenta de Apple Developer (99 €/año).
-- **Dispositivo de referencia (MVP):** iPhone 13 (iOS 27.3). Primero se valida ahí y, si más adelante hace falta, se adapta a otros modelos/versiones de iOS.
+- En pruebas propias con apps tipo **Cleanup**, se observo perdida de metadatos (fecha original y ubicacion GPS) al recomprimir videos. Si ya ocurrio, recuperar los originales desde **Eliminado recientemente** (30 dias) en la app Fotos antes de borrar las copias sin metadatos.
+- **Objetivo principal:** Herramienta gratuita (0 EUR), de uso personal y ejecutada directamente en el iPhone sin depender de un Mac ni de pagar la cuenta de Apple Developer (99 EUR/ano).
+- **Dispositivo de referencia (MVP):** iPhone 13 (iOS 27.3). Fijar `IPHONEOS_DEPLOYMENT_TARGET` en `project.yml` compatible con el SDK de Xcode del runner `macos` en GitHub Actions.
 
-## 2. Objetivos Funcionales
+## 2. Objetivos Funcionales (MVP: solo Live Photos)
 
-> **Alcance del MVP:** La primera versión se centra **exclusivamente en quitar el componente Live de las Live Photos** (sin recomprimir imágenes ni vídeos). La compresión de vídeos queda documentada para una **Fase 2** posterior.
+> **Alcance del MVP:** La primera version se centra **exclusivamente en quitar el componente Live de las Live Photos** (sin recomprimir imagenes ni videos). La compresion de videos queda pospuesta a una **Fase 2**.
 
-Ahorrar espacio en el almacenamiento del iPhone manteniendo el orden cronológico y los metadatos:
+1. **Extraccion de Live Photos y edicion aplanada:**
+   - Detectar Live Photos y extraer solo la imagen estatica sin recomprimir (descartando el `.mov`).
+   - Mediciones orientativas en 3 muestras con Metapho (iPhone 13): fotos normales ~1,6 MB frente a Live Photos con `.MOV` de 2,5 a 5,6 MB (ahorro observado del 60% al 77%).
+   - Si la foto tiene ediciones aplicadas en Fotos (recorte, filtro), priorizar `fullSizePhoto`. Se acepta explicitamente que **la edicion visual queda aplanada/horneada** en el nuevo archivo (se conserva el aspecto editado, pero se pierde el boton *Revertir* dentro de Fotos).
+   - **Regla iCloud (guardarraíl):** Aunque actualmente no se usa Fotos en iCloud, si un recurso no esta disponible localmente en el iPhone se omite del lote en el MVP (sin logica de descarga, timeouts ni reintentos).
+2. **Interfaz minima (una sola vista):**
+   - Listado de Live Photos con ahorro estimado, opcion de exclusion por foto (persistida en `UserDefaults` o en memoria segun conveniencia de la primera build) y accion de limpieza.
+   - Sin pantalla de ajustes vacia en el MVP (los ajustes de resolucion y calidad HEVC pertenecen a Fase 2).
+3. **Flujo transaccional, integridad y borrado seguro:**
+   - Comprobar espacio libre minimo disponible antes de iniciar un lote.
+   - Validar que el archivo extraido es decodificable/integro (por ejemplo con `CGImageSource`, verificando dimensiones) y que pesa menos que el original antes de aceptarlo.
+   - Registrar los pares `(original, copia)` creados, filtrar albumes editables con `canPerform(.addContent)` y ejecutar una **unica llamada a `deleteAssets`** al final del lote (evita un dialogo de confirmacion del sistema por cada foto).
+   - Avisar en la UI de que `deleteAssets` mueve los originales a **Eliminado recientemente** (30 dias), por lo que el espacio ocupado en el iPhone **aumenta temporalmente** hasta vaciar esa carpeta o cumplirse los 30 dias.
+   - El borrado es reversible durante 30 dias en el propio iPhone; si se usa Fotos en iCloud, tras 30 dias tambien se elimina de la nube.
+4. **Limites conocidos del MVP:**
+   - No contempla permiso `limited` de `PhotoKit` mas alla de operar sobre los activos concedidos.
+   - No recupera metadatos perdidos previamente por Cleanup.
+   - No conserva pies de foto ni ediciones revertibles.
 
-1. **Fotos con Live Photo (MVP — Fase 1):**
-   - Detectar fotos con componente Live (el vídeo `.mov` de 2 a 3 segundos suele añadir entre 2,5 y 5,6 MB por foto).
-   - *Mediciones reales con Metapho (iPhone 13):* Fotos normales ~`1,6 MB`. Live Photos: `1,7 MB` + `5,6 MB` `.MOV` (**~77 % ahorro**), `2,5 MB` + `4,6 MB` `.MOV` (**~65 % ahorro**), `1,7 MB` + `2,5 MB` `.MOV` (**~60 % ahorro**). Esto confirma que solo quitar el `.MOV` ya aporta un ahorro enorme sin recomprimir la imagen.
-   - Extraer **solo la imagen estática** sin recomprimirla (conservando los píxeles y metadatos originales intactos) si al quitar el Live se ahorra espacio.
-   - Si la foto tiene ediciones aplicadas en Fotos (recorte, filtro), priorizar el recurso editado (`fullSizePhoto`) para no perderlas.
-   - *Nota de respaldo (importante con iCloud):* Al borrar con `deleteAssets`, el archivo pasa a **Eliminado recientemente** durante 30 días. Si se usa **Fotos en iCloud**, ese borrado también se replica en la nube y eliminará el Live original pasados los 30 días (por tanto, para recuperar un Live en el futuro se requiere una copia de seguridad externa a iCloud).
-2. **Interfaz mínima:**
-   - **MVP:** Listado de Live Photos, ahorro estimado y opción de exclusión + pantalla/sección básica de ajustes.
-   - **Fase 2 (futuro):** Pestaña de vídeos pesados (ordenados por tamaño, con opción de exclusión y etiqueta `HDR`) y ajustes de resolución/calidad HEVC.
-3. **Borrado seguro y comprobación de ahorro:**
-   - Antes de sustituir cualquier archivo, comprobar que la versión resultante es realmente más pequeña (si no ahorra espacio o sale más grande, se descarta automáticamente y se deja el original intacto).
-   - Nunca borrar de forma irreversible. Usar `deleteAssets` de `PhotoKit`, que mueve el archivo original a **Eliminado recientemente** durante 30 días (por lo que no hace falta un modo de "copia sin borrar" en la app).
-4. **Vídeos (Pospuesto a Fase 2):**
-   - Listar los vídeos ordenados por tamaño para priorizar los más pesados.
-   - Recomprimir usando **HEVC (H.265)** (en 1080p o 4K con menor bitrate) mediante aceleración por hardware del propio iPhone.
-   - Preservar explícitamente fecha/hora original (`creationDate`), ubicación GPS (`location`) y metadatos internos.
-   - Tener en cuenta vídeos **HDR / Dolby Vision** y la rotación (`preferredTransform`) antes de activar la compresión en la app (ver detalles en la sección 5).
+## 3. Alternativas Evaluadas y Decision de Stack
 
-## 3. Alternativas Evaluadas y Descartadas
-
-| Opción | Motivo de descarte o uso |
-| :--- | :--- |
-| **PWA (Progressive Web App)** | Descartada por limitaciones de iOS/Safari: no tiene acceso real al carrete (`PhotoKit`), no puede reemplazar ni borrar originales, `ffmpeg.wasm` es lento, calienta el móvil, consume demasiada RAM (Safari cierra la pestaña con vídeos 4K largos) y conservar etiquetas propietarias de Apple (`com.apple.quicktime.location.ISO6709`) y EXIF es muy frágil. |
-| **Script en Python + FFmpeg (PC/NAS)** | Alternativa válida y rápida (`-map_metadata 0` y copia de tags QuickTime), sin límites de memoria, pero obliga a mover archivos fuera del iPhone. |
-| **Atajos de iOS (Shortcuts)** | Útil para quitar Live Photos o redimensionar imágenes sin instalar nada, pero ofrece menos control sobre códec y bitrate en vídeo. |
-
-## 4. Comparativa de Stack para App iOS (sin Mac, 0 €)
-
-| Criterio | SwiftUI Nativo + GitHub Actions | Expo (React Native) + EAS Build |
+| Opcion | Estado | Motivo |
 | :--- | :--- | :--- |
-| **Facilidad de desarrollo** | Media (Swift puro, sin vista previa visual hasta compilar). | Alta (TypeScript/JS, prototipado rápido de UI con Expo Go). |
-| **Control de metadatos y Live Photos** | **Total** (acceso directo a `PhotoKit`, `AVFoundation` e `ImageIO`). | Media (requiere librerías de terceros como `react-native-compressor` o módulos nativos propios en Swift con Expo Modules API). |
-| **Límite de compilaciones gratis** | GitHub Actions: 2.000 min/mes (macOS multiplica x10, unos **200 min reales/mes**, aprox. 15 a 20 builds). | EAS Build: **15 builds iOS/mes** en plan gratuito. |
-| **Límite de Expo Go** | No aplica. | En cuanto se añaden librerías nativas fuera del estándar de Expo, **Expo Go deja de servir** y hay que compilar un Development Build en la nube. |
-| **Publicación en App Store / TestFlight** | Requiere 99 €/año. | Posible con EAS Build + EAS Submit, pero requiere igualmente 99 €/año. |
-| **Coste para uso personal** | **0 €** (con SideStore/IPAForge). | **0 €** (con SideStore/IPAForge). |
+| **PWA (Progressive Web App)** | Descartada | Sin acceso real a `PhotoKit`, no puede reemplazar ni borrar originales y `ffmpeg.wasm` no es viable en Safari iOS. |
+| **Script en Python + FFmpeg (PC/NAS)** | Alternativa externa | Util para procesar videos en el PC, pero obliga a sacar archivos del iPhone. |
+| **Atajos de iOS (Shortcuts)** | Descartada para el MVP | No ofrece control fiable sobre lotes grandes de Live Photos, exclusiones selectivas ni restauracion verificable de albumes y favoritos. |
+| **Expo (React Native) + EAS Build** | Descartada | Evita mantener doble cadena de herramientas y librerias nativas de terceros menos fiables para metadatos y `PhotoKit`. |
+| **SwiftUI nativo + GitHub Actions** | **Elegida** | Control total sobre `PhotoKit` (`PHAssetResourceManager` y `PHAssetChangeRequest`), compilacion gratuita en repositorio publico y 0 EUR para uso personal. |
 
-**Decisión / Estrategia:**
-- Para máxima fiabilidad en metadatos, vídeos HEVC y Live Photos, **SwiftUI nativo + GitHub Actions** es la opción más limpia.
-- Si se quiere validar primero la interfaz muy rápido, se puede prototipar en Expo y, si las librerías nativas fallan en preservar metadatos, pasar a Swift puro o integrar un módulo nativo en Swift.
+## 4. Arquitectura Tecnica en iOS (SwiftUI / PhotoKit)
 
-## 5. Arquitectura Técnica en iOS (Swift / APIs Nativas)
-
-1. **Lectura y orden (`PhotoKit`):**
-   - Consultar `PHAsset` (en el MVP, filtrado a Live Photos; en Fase 2, también vídeos) y ordenar por tamaño de archivo.
-2. **Procesado de Live Photos (`PHAssetResourceManager`) — MVP:**
-   - Extraer únicamente el recurso de imagen fija sin recomprimir (descartar el `.mov`), usando `fullSizePhoto` si existe una edición aplicada o el recurso de foto original en caso contrario, conservando todos sus metadatos EXIF/TIFF/GPS.
-   - Mantener la pantalla activa (`UIApplication.shared.isIdleTimerDisabled = true`) durante lotes largos para que iOS no pause el procesado.
-3. **Guardado y restauración de atributos (`PHPhotoLibrary` / `PHAssetChangeRequest`):**
-   - Asignar manualmente al nuevo `PHAsset`:
+1. **Lectura y estimacion de tamano (`PhotoKit`):**
+   - Consultar `PHAsset` filtrado a Live Photos.
+   - Para ordenar o estimar ahorro antes de extraer, usar `fileSize` via KVC con fallback seguro (aceptable en uso personal) o calcular el ahorro real tras escribir el archivo temporal.
+2. **Procesado de Live Photos (`PHAssetResourceManager`):**
+   - Escribir directamente a archivo temporal (en streaming, evitando cargar imagenes completas en memoria) usando `fullSizePhoto` si hay edicion aplicada o el recurso de foto original en caso contrario.
+   - Restaurar siempre `UIApplication.shared.isIdleTimerDisabled = false` mediante `defer` al terminar, cancelar o pausar el lote.
+   - Si un activo no presenta el par estandar foto + `.mov`, omitirlo de forma defensiva.
+3. **Guardado y restauracion de atributos (`PHPhotoLibrary` / `PHAssetChangeRequest`):**
+   - Confiar en los metadatos embebidos del recurso extraido y asignar explicitamente en el nuevo `PHAsset`:
      - `request.creationDate = original.creationDate`
      - `request.location = original.location`
      - `request.isFavorite = original.isFavorite`
-   - Añadir el nuevo `PHAsset` a los mismos álbumes de usuario en los que estaba el original.
-4. **Compresión de vídeo (`AVFoundation` / `AVAssetExportSession`) — Pospuesto a Fase 2:**
-   - Exportar a HEVC (H.265) aprovechando el codificador por hardware del iPhone.
-   - Copiar `metadata`, `creationDate` y `location`.
-   - Verificar que el vídeo exportado ocupa menos que el original antes de sustituirlo (si no ahorra espacio, descartar la copia).
-   - Mantener la pantalla activa (`UIApplication.shared.isIdleTimerDisabled = true`) durante lotes largos para que iOS no pause la exportación.
-   - **Notas técnicas HDR / Dolby Vision y rotación (para cuando se implemente):**
-     - Los iPhone recientes (iPhone 12+) graban por defecto en **HDR (Dolby Vision perfil 8.4 / HLG 10-bit)**. Si se recomprime a 8-bit SDR sin *tone mapping* correcto, los vídeos quedan "lavados" o con altas luces quemadas. Si se mantiene 10-bit pero se descartan los metadatos de Dolby Vision (`dvcC`/`dvvC`), queda en HDR10/HLG estándar.
-     - `AVAssetExportSession` con presets modernos (`AVAssetExportPresetHEVC1920x1080`, `AVAssetExportPresetHEVC3840x2160`) suele preservar HLG/HDR y la orientación (`preferredTransform`), pero no permite fijar un bitrate exacto.
-     - Si en el futuro se usa `AVAssetReader` + `AVAssetWriter` para controlar el bitrate, habrá que configurar explícitamente `AVVideoColorPropertiesKey` (`BT_2020`, `ITU_R_2100_HLG`, perfil `Main10`) y copiar `videoTrack.preferredTransform` para que los vídeos verticales no salgan tumbados.
-     - En la UI de Fase 2, conviene detectar HDR mediante `CMFormatDescription` y mostrar una etiqueta `HDR` en la lista de vídeos.
+   - Anadir el nuevo `PHAsset` unicamente a albumes de usuario donde `collection.canPerform(.addContent)` sea verdadero.
 
-## 6. Compilación e Instalación Gratis desde Windows
+## 5. Compilacion e Instalacion Gratis desde Windows
 
-1. **Compilación en la nube (GitHub Actions):**
-   - Workflow en `.github/workflows/build.yml` ejecutado en un runner `macos`.
-   - Compila el proyecto con `xcodebuild` sin firma y genera el archivo `.ipa` como artefacto descargable.
-2. **Firma e instalación local (Windows):**
-   - Usar **IPAForge + SideStore** (gratuitos y de código abierto) con un Apple ID gratuito.
-3. **Límites del Apple ID gratuito y cómo gestionarlos:**
-   - Máximo **3 apps** instaladas por este método.
-   - Los certificados caducan cada **7 días**.
-   - **SideStore / IPAForge** renuevan los certificados automáticamente antes de que caduquen para evitar conectar el iPhone al PC cada semana.
-4. **Inconveniente principal sin Mac:**
-   - No hay Xcode ni simulador local. Si falla una compilación, la depuración se hace revisando los logs de GitHub Actions (o EAS Build).
+1. **Compilacion en la nube (GitHub Actions):**
+   - Repositorio publico con `project.yml` (XcodeGen) y workflow en `.github/workflows/build.yml` ejecutado en un runner `macos`.
+   - Compila el proyecto con `xcodebuild` sin firma y genera el `.ipa` como artefacto descargable.
+   - Higiene de repo publico: no subir credenciales, datos personales ni volcados sensibles en logs o artefactos.
+2. **Firma e instalacion local (Windows):**
+   - Usar **IPAForge + SideStore** (gratuitos y de codigo abierto) con un Apple ID gratuito.
+   - Limites del Apple ID gratuito: maximo 3 apps instaladas y caducidad de certificado cada 7 dias.
+   - Prerrequisitos de renovacion automatica en SideStore/IPAForge: archivo de emparejamiento generado en Windows, VPN local en el iPhone y conexion a red para renovar antes de los 7 dias (plan B: reinstalacion manual desde Windows si alguna actualizacion de iOS rompe la renovacion).
+   - Sin Mac ni Xcode local, los fallos de compilacion se depuran revisando los logs de GitHub Actions.
 
-## 7. Impacto Esperado en la Galería de iOS
-Al crear un archivo nuevo y eliminar el original, iOS genera un nuevo identificador interno (`localIdentifier`). Esto es lo que ocurre si la app copia los metadatos correctamente:
+## 6. Impacto Esperado en la Galeria de iOS
+Al crear un archivo nuevo y eliminar el original, iOS genera un nuevo identificador interno (`localIdentifier`):
 
-### Lo que SÍ se conserva igual
-- **Mapa y ubicación:** Mismo punto exacto si se guardan coordenadas GPS en archivo y en `request.location`.
-- **Fecha y orden cronológico:** Mismo día y hora si se copia `creationDate` al archivo y al `PHAssetChangeRequest`.
-- **Favoritos y álbumes:** Se mantienen solo si el código copia explícitamente `isFavorite` y reañade el asset a los mismos álbumes.
+### Lo que SI se conserva
+- **Mapa y ubicacion:** Mismo punto si se conservan coordenadas GPS en el archivo y en `request.location`.
+- **Fecha y orden cronologico:** Mismo dia y hora al copiar `creationDate`.
+- **Favoritos y albumes editables:** Se mantienen al copiar `isFavorite` y reanadir el asset donde `canPerform(.addContent)` sea verdadero.
 
-### Lo que NO será idéntico al milímetro
-- **Recuerdos ya creados** (ej. *"Junto al mar 2026"*, *"Fraga y Cenicero viaje jul 2025"*): Apuntan a los `localIdentifier` antiguos. Al sustituir archivos, iOS puede quitar clips del recuerdo actual o rehacerlo más adelante al reindexar (cambiando portada, orden de escenas o música).
-- **Widget de Fotos:** Depende de la indexación automática en segundo plano (caras, paisajes, viajes). Tras sustituir archivos, el iPhone tarda una o dos noches (cargando y bloqueado) en reindexar y volver a mostrarlos.
-- **Movimiento de Live Photos en recuerdos:** Los recuerdos pasarán a mostrar esas fotos fijas en lugar de pequeños clips en movimiento.
-- **Pies de foto y ediciones previas:** Las descripciones de texto o ediciones revertibles no se transfieren salvo que se programen explícitamente.
+### Lo que cambia
+- **Ediciones aplicadas:** Se ven igual visualmente, pero quedan aplanadas (sin opcion de revertir).
+- **Recuerdos ya creados:** Apuntan al `localIdentifier` antiguo; al sustituir archivos, iOS puede quitar clips o rehacer el recuerdo al reindexar (portada, orden o musica).
+- **Widget de Fotos:** Tarda 1 o 2 noches (cargando y bloqueado) en reindexar y volver a mostrar las fotos sustituidas.
+- **Movimiento de Live Photos:** Los recuerdos mostraran esas fotos fijas en lugar de clips en movimiento.
 
-## 8. Branding y Notas Legales (de cara a futura publicación)
-- **Disponibilidad en App Store:** El nombre exacto **Liven't** está libre. Existe una app llamada *Livent* en la categoría *Estilo de vida* (seguimiento de vida en semanas), un sector distinto al de fotografía y utilidades.
-- **Uso del nombre:** No hace falta patentarlo ni registrar la marca para uso personal o un primer lanzamiento indie. Si se publica, añadir un subtítulo descriptivo claro (por ejemplo, `Liven't: Photo & Video Shrink`) para evitar confusión.
-- **Icono y marcas de Apple:** No usar el símbolo oficial de *Live Photo* de Apple ni dar a entender que es una app oficial. Usar un diseño propio (por ejemplo, un círculo punteado minimalista tachado).
+## 7. Protocolo de Pruebas y Validacion
+1. Probar primero con **2 o 3 Live Photos sueltas** (con ubicacion, fecha antigua, alguna editada y alguna en favoritos o album).
+2. Revisar en la app **Fotos** (icono **i**) que fecha, hora, mapa, calidad, edicion visual aplanada, albumes y estado de favorito coinciden, y que ya no es Live Photo.
+3. Antes de procesar lotes grandes, probar con un solo dia o recuerdo, dejar el iPhone cargando una noche y comprobar como reindexa Fotos.
 
-## 9. Protocolo de Pruebas y Validación
-1. **MVP (Live Photos):** Probar primero con **2 o 3 Live Photos sueltas** con ubicación, fecha antigua y alguna en favoritos o álbum. El original queda en **Eliminado recientemente** 30 días para poder comparar y recuperar.
-2. En la app **Fotos**, abrir cada copia generada y revisar en el icono de información (**i**) que fecha, hora, mapa, calidad, ediciones, álbumes y estado de favorito coinciden, y que ya no es Live Photo.
-3. Si se quiere proteger un recuerdo concreto, permitir **excluir** sus fotos de la limpieza por lote.
-4. Antes de procesar toda la galería, probar con un solo día o recuerdo, dejar el iPhone cargando una noche y comprobar cómo reindexa Fotos.
-5. **Fase 2 (Vídeos, cuando se implemente):** Repetir la validación con un vídeo SDR y otro HDR para comprobar que brillo, color y orientación no se degradan.
+## 8. Seguridad y Privacidad (desde el minuto 1)
+La app es 100% local y sin backend, asi que el riesgo real esta en **OWASP Mobile** (sandbox y datos del usuario) y en la **cadena de suministro** (repo publico, CI y sideloading):
+- **Cero red y cero dependencias externas:** solo `SwiftUI`, `PhotoKit` e `ImageIO` (sin HTTP, analiticas ni paquetes de terceros).
+- **Permisos minimos:** solicitar unicamente acceso a **Fotos** (`NSPhotoLibraryUsageDescription`).
+- **Archivos temporales seguros:** escribir en `tmp/` con nombres `UUID()` (evita *path traversal*), validar la imagen con `CGImageSource` antes de sustituir y borrar siempre el temporal con `defer`.
+- **Cero logs sensibles:** no registrar coordenadas GPS, fechas, nombres de albumes ni metadatos de fotos en `print`/`os_log`.
+- **Higiene en GitHub Actions (repo publico):** `permissions: contents: read`, fijar actions por SHA de commit, no incluir Apple ID/tokens/UDID y bloquear en `.gitignore` cualquier `*.ipa`, `*.xcarchive`, `*.p12`, `*.mobileprovision` y `*.mobiledevicepairing`.
+- **Descargas verificadas en Windows:** usar unicamente releases oficiales de `IPAForge/ipaforge` y `SideStore` (con firma Sigstore cuando aplique).
 
-## 10. Próximos Pasos para Antigravity
-1. Definir la estructura base del proyecto SwiftUI (MVP centrado en Live Photos), `project.yml` (XcodeGen) y las clases de servicio para `PhotoKit` (`PHAssetResourceManager` + restauración de metadatos/álbumes).
-2. Crear el archivo `.github/workflows/build.yml` para compilar el `.ipa` sin firma en macOS (si el repositorio es público, los runners de macOS en GitHub Actions son gratuitos).
-3. Configurar IPAForge y SideStore en Windows para instalar y probar la primera versión en el iPhone.
-4. *(Fase 2, más adelante)* Añadir la pestaña de vídeos pesados y la compresión HEVC con `AVFoundation`.
+## 9. Fase 2 (Pospuesto)
+- Compresion de video HEVC (`AVFoundation`, `AVAssetExportSession` o `AVAssetReader`/`AVAssetWriter`) con soporte HDR/Dolby Vision (`dvcC`/`dvvC`, `BT_2020`, `ITU_R_2100_HLG`, `preferredTransform`) y etiqueta `HDR` en la UI.
+- Eventual revision de marca, subtitulo y cumplimiento para App Store si en el futuro se decide publicar con cuenta Apple Developer (99 EUR/ano).
