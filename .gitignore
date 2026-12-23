@@ -1,0 +1,30 @@
+# Build artifacts & Xcode generated files
+*.xcodeproj/
+*.xcworkspace/
+build/
+DerivedData/
+xcuserdata/
+Payload/
+*.dSYM/
+*.dSYM.zip
+
+# Signing, provisioning & packages (never commit)
+*.ipa
+*.xcarchive
+*.app
+*.p12
+*.mobileprovision
+*.mobiledevicepairing
+*.cer
+*.key
+*.pem
+
+# Secrets & local env
+.env
+.env.*
+*.local
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
