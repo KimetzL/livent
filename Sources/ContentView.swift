@@ -12,15 +12,21 @@ struct LiventApp: App {
 }
 
 struct ContentView: View {
+    @AppStorage("moveOriginalsToRecentlyDeleted") private var moveOriginalsToRecentlyDeleted = true
+    @AppStorage("addToAlbum") private var addToAlbum = false
+    @AppStorage("albumName") private var albumName = "Liven't"
+    @AppStorage("includeHidden") private var includeHidden = false
+
     @State private var authStatus: PHAuthorizationStatus = .notDetermined
     @State private var items: [LivePhotoItem] = []
     @State private var selectedIDs: Set<String> = []
-    @State private var moveOriginalsToRecentlyDeleted = true
-    @State private var addToAlbum = false
-    @State private var albumName = "Liven't"
+    @State private var showSettings = false
+    @State private var previewItem: LivePhotoItem?
     @State private var showConfirmation = false
     @State private var isLoading = false
     @State private var isProcessing = false
+    @State private var loadTask: Task<Void, Never>?
+    @State private var currentScanID = UUID()
     @State private var progress: (current: Int, total: Int) = (0, 0)
     @State private var alertMessage: String?
 
@@ -59,12 +65,21 @@ struct ContentView: View {
             .navigationTitle("Liven't")
             .toolbar {
                 if authStatus == .authorized || authStatus == .limited {
-                    Button {
-                        Task { await loadPhotos() }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button {
+                            Task { await loadPhotos() }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .disabled(isLoading || isProcessing)
+
+                        Button {
+                            showSettings = true
+                        } label: {
+                            Image(systemName: "gearshape")
+                        }
+                        .disabled(isProcessing)
                     }
-                    .disabled(isLoading || isProcessing)
                 }
             }
             .task {
@@ -72,6 +87,22 @@ struct ContentView: View {
                 if authStatus == .authorized || authStatus == .limited {
                     await loadPhotos()
                 }
+            }
+            .sheet(isPresented: $showSettings) {
+                SettingsView(
+                    moveOriginalsToRecentlyDeleted: $moveOriginalsToRecentlyDeleted,
+                    addToAlbum: $addToAlbum,
+                    albumName: $albumName,
+                    includeHidden: $includeHidden
+                )
+            }
+            .onChange(of: includeHidden) { _, _ in
+                if authStatus == .authorized || authStatus == .limited {
+                    Task { await loadPhotos() }
+                }
+            }
+            .sheet(item: $previewItem) { item in
+                PhotoPreviewSheet(item: item)
             }
             .alert("Confirmar limpieza", isPresented: $showConfirmation) {
                 Button("Cancelar", role: .cancel) {}
@@ -109,17 +140,6 @@ struct ContentView: View {
     private var mainContent: some View {
         VStack(spacing: 0) {
             List {
-                Section {
-                    Toggle("Mover originales a Eliminado recientemente", isOn: $moveOriginalsToRecentlyDeleted)
-                    Toggle("Añadir copias a un álbum", isOn: $addToAlbum)
-                    if addToAlbum {
-                        TextField("Nombre del álbum", text: $albumName)
-                            .textInputAutocapitalization(.sentences)
-                    }
-                } footer: {
-                    Text("iOS no permite borrar fotos saltándose Eliminado recientemente (30 días). El espacio ocupado aumentará temporalmente hasta vaciar esa carpeta.")
-                }
-
                 if items.isEmpty && !isLoading {
                     ContentUnavailableView(
                         "No hay Live Photos locales",
@@ -133,13 +153,23 @@ struct ContentView: View {
                                 AssetThumbnail(asset: item.asset)
                                     .frame(width: 48, height: 48)
                                     .clipShape(RoundedRectangle(cornerRadius: 6))
+                                    .onTapGesture { previewItem = item }
 
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("Ahorro est. \(formatBytes(item.estimatedSavings))")
                                         .font(.subheadline.weight(.medium))
-                                    Text("Original: \(formatBytes(item.totalSize))")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                    HStack(spacing: 6) {
+                                        Text("Original: \(formatBytes(item.totalSize))")
+                                        if item.asset.isHidden {
+                                            Image(systemName: "eye.slash")
+                                        }
+                                        if item.asset.isFavorite {
+                                            Image(systemName: "heart.fill")
+                                                .foregroundStyle(.pink)
+                                        }
+                                    }
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                                 }
 
                                 Spacer()
@@ -155,10 +185,29 @@ struct ContentView: View {
                                 .accessibilityLabel(selectedIDs.contains(item.id) ? "Deseleccionar foto" : "Seleccionar foto")
                             }
                             .opacity(selectedIDs.contains(item.id) ? 1 : 0.6)
+                            .contextMenu {
+                                Button {
+                                    previewItem = item
+                                } label: {
+                                    Label("Ver en grande", systemImage: "eye")
+                                }
+                                Button {
+                                    toggleSelection(item.id)
+                                } label: {
+                                    Label(
+                                        selectedIDs.contains(item.id) ? "Deseleccionar" : "Seleccionar",
+                                        systemImage: selectedIDs.contains(item.id) ? "circle" : "checkmark.circle"
+                                    )
+                                }
+                            }
                         }
                     } header: {
                         HStack {
                             Text("\(selectedItems.count) de \(items.count) · ahorro est. \(formatBytes(totalEstimatedSavings))")
+                            if isLoading {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            }
                             Spacer()
                             Button(allSelected ? "Deseleccionar todo" : "Seleccionar todo") {
                                 toggleAllSelection()
@@ -200,14 +249,27 @@ struct ContentView: View {
     }
 
     private func loadPhotos() async {
+        loadTask?.cancel()
+        let scanID = UUID()
+        let showHidden = includeHidden
+        currentScanID = scanID
+        items = []
+        selectedIDs.removeAll()
         isLoading = true
-        defer { isLoading = false }
-        let fetched = await Task.detached(priority: .userInitiated) {
-            LivePhotoService.fetchLocalLivePhotos()
-        }.value
-        items = fetched
-        let validIDs = Set(fetched.map(\.id))
-        selectedIDs.formIntersection(validIDs)
+
+        let task = Task.detached(priority: .userInitiated) {
+            LivePhotoService.fetchLocalLivePhotos(includeHidden: showHidden) { batch in
+                Task { @MainActor in
+                    guard currentScanID == scanID else { return }
+                    items.append(contentsOf: batch)
+                }
+            }
+        }
+        loadTask = task
+        await task.value
+        if currentScanID == scanID {
+            isLoading = false
+        }
     }
 
     private func runCleanup() async {
@@ -225,6 +287,14 @@ struct ContentView: View {
         }
         isProcessing = false
 
+        // Update UI immediately without blocking on a full library rescan
+        if !report.replacedIDs.isEmpty {
+            selectedIDs.subtract(report.replacedIDs)
+            if moveOriginalsToRecentlyDeleted && report.error == nil {
+                items.removeAll { report.replacedIDs.contains($0.id) }
+            }
+        }
+
         var lines = [
             "Reemplazadas: \(report.replaced)",
             "Omitidas: \(report.skipped)",
@@ -236,7 +306,6 @@ struct ContentView: View {
             lines.append(error)
         }
         alertMessage = lines.joined(separator: "\n")
-        await loadPhotos()
     }
 
     private func toggleSelection(_ id: String) {
@@ -252,6 +321,141 @@ struct ContentView: View {
             selectedIDs.removeAll()
         } else {
             selectedIDs = Set(items.map(\.id))
+        }
+    }
+
+    private func formatBytes(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+}
+
+private struct SettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding var moveOriginalsToRecentlyDeleted: Bool
+    @Binding var addToAlbum: Bool
+    @Binding var albumName: String
+    @Binding var includeHidden: Bool
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Toggle("Mover originales a Eliminado recientemente", isOn: $moveOriginalsToRecentlyDeleted)
+                    Toggle("Incluir fotos ocultas", isOn: $includeHidden)
+                } footer: {
+                    Text("iOS no permite borrar fotos saltándose Eliminado recientemente (30 días). El espacio ocupado aumentará temporalmente hasta vaciar esa carpeta. Las fotos ocultas se conservan como ocultas.")
+                }
+
+                Section("Álbum de copias") {
+                    Toggle("Añadir copias a un álbum", isOn: $addToAlbum)
+                    if addToAlbum {
+                        TextField("Nombre del álbum", text: $albumName)
+                            .textInputAutocapitalization(.sentences)
+                    }
+                }
+            }
+            .navigationTitle("Ajustes")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Listo") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct PhotoPreviewSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let item: LivePhotoItem
+    @State private var image: UIImage?
+    @State private var filename = "—"
+    @State private var albumNames: [String] = []
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Group {
+                        if let image {
+                            Image(uiImage: image)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxWidth: .infinity)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                        } else {
+                            RoundedRectangle(cornerRadius: 12)
+                                .fill(Color.secondary.opacity(0.15))
+                                .frame(height: 260)
+                                .overlay { ProgressView() }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        detailRow("Archivo", filename)
+                        detailRow("Foto estática", formatBytes(item.photoSize))
+                        detailRow("Vídeo Live", formatBytes(item.videoSize))
+                        detailRow("Ahorro est.", formatBytes(item.estimatedSavings))
+                        if let date = item.asset.creationDate {
+                            detailRow("Fecha", date.formatted(date: .abbreviated, time: .shortened))
+                        }
+                        if let loc = item.asset.location {
+                            detailRow("GPS", String(format: "%.4f, %.4f", loc.coordinate.latitude, loc.coordinate.longitude))
+                        }
+                        if item.asset.isFavorite {
+                            detailRow("Estado", "Favorita")
+                        }
+                        if item.asset.isHidden {
+                            detailRow("Privacidad", "Oculta")
+                        }
+                        if !albumNames.isEmpty {
+                            detailRow("Álbumes", albumNames.joined(separator: ", "))
+                        }
+                    }
+                    .font(.subheadline)
+                }
+                .padding()
+            }
+            .navigationTitle("Detalle")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Cerrar") { dismiss() }
+                }
+            }
+            .task {
+                let resources = PHAssetResource.assetResources(for: item.asset)
+                if let photo = resources.first(where: { $0.type == .fullSizePhoto }) ?? resources.first(where: { $0.type == .photo }),
+                   !photo.originalFilename.isEmpty {
+                    filename = photo.originalFilename
+                }
+                albumNames = LivePhotoService.editableAlbumsContaining(item.asset)
+                    .compactMap(\.localizedTitle)
+
+                let options = PHImageRequestOptions()
+                options.deliveryMode = .highQualityFormat
+                options.isNetworkAccessAllowed = false
+                PHImageManager.default().requestImage(
+                    for: item.asset,
+                    targetSize: CGSize(width: 1200, height: 1200),
+                    contentMode: .aspectFit,
+                    options: options
+                ) { result, _ in
+                    if let result {
+                        image = result
+                    }
+                }
+            }
+        }
+    }
+
+    private func detailRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .top) {
+            Text(label)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .multilineTextAlignment(.trailing)
         }
     }
 

@@ -17,6 +17,7 @@ struct CleanupReport {
     var replaced = 0
     var skipped = 0
     var savedBytes: Int64 = 0
+    var replacedIDs: Set<String> = []
     var error: String?
 }
 
@@ -31,8 +32,13 @@ enum LivePhotoService {
         return status
     }
 
-    static func fetchLocalLivePhotos() -> [LivePhotoItem] {
+    static func fetchLocalLivePhotos(
+        includeHidden: Bool = false,
+        batchSize: Int = 25,
+        onBatch: @escaping ([LivePhotoItem]) -> Void
+    ) {
         let options = PHFetchOptions()
+        options.includeHiddenAssets = includeHidden
         options.predicate = NSPredicate(
             format: "(mediaSubtype & %d) != 0",
             PHAssetMediaSubtype.photoLive.rawValue
@@ -40,19 +46,29 @@ enum LivePhotoService {
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
 
         let assets = PHAsset.fetchAssets(with: .image, options: options)
-        var items: [LivePhotoItem] = []
-        items.reserveCapacity(assets.count)
+        var batch: [LivePhotoItem] = []
+        batch.reserveCapacity(batchSize)
 
-        assets.enumerateObjects { asset, _, _ in
+        assets.enumerateObjects { asset, _, stop in
+            if Task.isCancelled {
+                stop.pointee = true
+                return
+            }
             guard let pair = extractLocalPair(for: asset) else { return }
-            items.append(LivePhotoItem(
+            batch.append(LivePhotoItem(
                 id: asset.localIdentifier,
                 asset: asset,
                 photoSize: resourceFileSize(pair.photo),
                 videoSize: resourceFileSize(pair.video)
             ))
+            if batch.count >= batchSize {
+                onBatch(batch)
+                batch.removeAll(keepingCapacity: true)
+            }
         }
-        return items
+        if !batch.isEmpty && !Task.isCancelled {
+            onBatch(batch)
+        }
     }
 
     static func process(
@@ -99,6 +115,7 @@ enum LivePhotoService {
                 let saved = try await replaceSingle(item, extraAlbum: destinationAlbum)
                 report.replaced += 1
                 report.savedBytes += saved
+                report.replacedIDs.insert(item.id)
                 originalsToDelete.append(item.asset)
             } catch {
                 report.skipped += 1
@@ -239,7 +256,7 @@ enum LivePhotoService {
         return width > 0 && height > 0
     }
 
-    private static func editableAlbumsContaining(_ asset: PHAsset) -> [PHAssetCollection] {
+    static func editableAlbumsContaining(_ asset: PHAsset) -> [PHAssetCollection] {
         let fetched = PHAssetCollection.fetchAssetCollectionsContaining(asset, with: .album, options: nil)
         var albums: [PHAssetCollection] = []
         fetched.enumerateObjects { collection, _, _ in
