@@ -27,8 +27,10 @@ struct ContentView: View {
     @State private var isProcessing = false
     @State private var loadTask: Task<Void, Never>?
     @State private var currentScanID = UUID()
+    @State private var freeBytes: Int64?
     @State private var progress: (current: Int, total: Int) = (0, 0)
     @State private var alertMessage: String?
+    @State private var showOpenPhotosInAlert = false
 
     private var selectedItems: [LivePhotoItem] {
         items.filter { selectedIDs.contains($0.id) }
@@ -116,6 +118,13 @@ struct ContentView: View {
                 get: { alertMessage != nil },
                 set: { if !$0 { alertMessage = nil } }
             )) {
+                if showOpenPhotosInAlert {
+                    Button("Abrir Fotos") {
+                        if let url = URL(string: "photos-redirect://") {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                }
                 Button("OK", role: .cancel) {}
             } message: {
                 Text(alertMessage ?? "")
@@ -230,6 +239,11 @@ struct ContentView: View {
                         Text("Procesando \(progress.current) de \(progress.total)…")
                             .font(.caption)
                     }
+                } else if let freeBytes {
+                    Text("Espacio libre: \(formatBytes(freeBytes))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
                 Button {
@@ -253,6 +267,7 @@ struct ContentView: View {
         let scanID = UUID()
         let showHidden = includeHidden
         currentScanID = scanID
+        freeBytes = LivePhotoService.availableFreeBytes()
         items = []
         selectedIDs.removeAll()
         isLoading = true
@@ -286,6 +301,7 @@ struct ContentView: View {
             progress = (current, total)
         }
         isProcessing = false
+        freeBytes = LivePhotoService.availableFreeBytes()
 
         // Update UI immediately without blocking on a full library rescan
         if !report.replacedIDs.isEmpty {
@@ -295,6 +311,9 @@ struct ContentView: View {
             }
         }
 
+        let didDelete = moveOriginalsToRecentlyDeleted && report.replaced > 0 && report.error == nil
+        showOpenPhotosInAlert = didDelete
+
         var lines = [
             "Reemplazadas: \(report.replaced)",
             "Omitidas: \(report.skipped)",
@@ -302,6 +321,9 @@ struct ContentView: View {
                 ? "Ahorro real est. tras vaciar Eliminado recientemente: \(formatBytes(report.savedBytes))"
                 : "Originales conservados (ahorro est. cuando los borres: \(formatBytes(report.savedBytes)))"
         ]
+        if didDelete {
+            lines.append("Para recuperar el espacio real, abre Fotos → Eliminado recientemente → Eliminar todo.")
+        }
         if let error = report.error {
             lines.append(error)
         }

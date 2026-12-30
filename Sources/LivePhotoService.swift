@@ -282,7 +282,7 @@ enum LivePhotoService {
         return Int64(values.fileSize ?? 0)
     }
 
-    private static func availableFreeBytes() -> Int64? {
+    static func availableFreeBytes() -> Int64? {
         let url = URL(fileURLWithPath: NSHomeDirectory())
         let values = try? url.resourceValues(forKeys: [
             .volumeAvailableCapacityForImportantUsageKey,

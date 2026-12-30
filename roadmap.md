@@ -4,11 +4,19 @@ Documento de brainstorming y prioridades para evolucionar **Liven't** más allá
 
 ---
 
-## v0.2 (en curso)
-- Empezar con **todo deseleccionado** y botón **Seleccionar todo / Deseleccionar todo**.
-- Toggle **Mover originales a Eliminado recientemente** (activado por defecto; si se desactiva, conserva los originales para poder comprobar el resultado sin borrar nada).
-- Toggle **Añadir a álbum** con nombre editable (por defecto `Liven't`, se crea si no existe), manteniendo además los álbumes originales de cada foto.
-- **Confirmación previa** antes de ejecutar: resumen de fotos seleccionadas, ahorro estimado, si se mueven originales y álbum destino.
+## v0.2 (completado, pendiente de validar en iPhone)
+- [x] Empezar con **todo deseleccionado** y botón **Seleccionar todo / Deseleccionar todo**.
+- [x] Conservar **`originalFilename`** (`IMG_XXXX`) y **`isHidden`** en la copia estática.
+- [x] **Carga progresiva en tandas** de 25 fotos con cancelación segura al recargar.
+- [x] **Actualización inmediata tras limpiar** (quita checks y filas procesadas sin bloquear con otro escaneo completo).
+- [x] Pantalla de **Ajustes** (`@AppStorage`) con:
+  - Toggle **Mover originales a Eliminado recientemente**.
+  - Toggle **Incluir fotos ocultas** (conserva el flag de oculta).
+  - Toggle **Añadir copias a un álbum** con nombre editable (por defecto `Liven't`, se crea si no existe), manteniendo además los álbumes originales.
+- [x] **Confirmación previa** antes de ejecutar (cantidad, ahorro est., destino de originales y álbum).
+- [x] **Vista previa en grande** al tocar la miniatura o mantener pulsada la fila (archivo, pesos, fecha, GPS, favorita/oculta y álbumes).
+- [x] **Contador de espacio libre** del iPhone encima del botón *Limpiar*.
+- [x] **Recordatorio de `Eliminado recientemente`** + botón **Abrir Fotos** en el diálogo de resultado.
 
 ---
 
@@ -25,7 +33,7 @@ Documento de brainstorming y prioridades para evolucionar **Liven't** más allá
 - **Procesamiento por tandas automáticas (para no quedarse sin espacio):**
   - El usuario elige tamaño de tanda (ej. 25 fotos) o presupuesto temporal de espacio (ej. máx. 500 MB).
   - Al terminar cada tanda, aviso con recordatorio para vaciar *Eliminado recientemente* antes de lanzar la siguiente.
-- **Vista previa / comparador rápido:** al tocar una fila, ver miniatura grande, fecha, ubicación GPS, peso de foto vs vídeo y qué álbumes conserva.
+- *(Ya hecho en v0.2: vista previa en grande y carga progresiva.)*
 
 ---
 
