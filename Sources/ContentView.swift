@@ -165,20 +165,32 @@ struct ContentView: View {
                                     .onTapGesture { previewItem = item }
 
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("Ahorro est. \(formatBytes(item.estimatedSavings))")
-                                        .font(.subheadline.weight(.medium))
-                                    HStack(spacing: 6) {
-                                        Text("Original: \(formatBytes(item.totalSize))")
-                                        if item.asset.isHidden {
-                                            Image(systemName: "eye.slash")
+                                    if !item.isInspected {
+                                        Text("Live Photo")
+                                            .font(.subheadline.weight(.medium))
+                                        Text("Calculando tamaño…")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    } else if !item.isLocal {
+                                        Text("Solo en iCloud")
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(.secondary)
+                                    } else {
+                                        Text("Ahorro est. \(formatBytes(item.estimatedSavings))")
+                                            .font(.subheadline.weight(.medium))
+                                        HStack(spacing: 6) {
+                                            Text("Original: \(formatBytes(item.totalSize))")
+                                            if item.asset.isHidden {
+                                                Image(systemName: "eye.slash")
+                                            }
+                                            if item.asset.isFavorite {
+                                                Image(systemName: "heart.fill")
+                                                    .foregroundStyle(.pink)
+                                            }
                                         }
-                                        if item.asset.isFavorite {
-                                            Image(systemName: "heart.fill")
-                                                .foregroundStyle(.pink)
-                                        }
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
                                     }
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
                                 }
 
                                 Spacer()
@@ -191,6 +203,7 @@ struct ContentView: View {
                                         .foregroundStyle(selectedIDs.contains(item.id) ? Color.accentColor : Color.secondary)
                                 }
                                 .buttonStyle(.plain)
+                                .disabled(item.isInspected && !item.isLocal)
                                 .accessibilityLabel(selectedIDs.contains(item.id) ? "Deseleccionar foto" : "Seleccionar foto")
                             }
                             .opacity(selectedIDs.contains(item.id) ? 1 : 0.6)
@@ -268,21 +281,45 @@ struct ContentView: View {
         let showHidden = includeHidden
         currentScanID = scanID
         freeBytes = LivePhotoService.availableFreeBytes()
-        items = []
         selectedIDs.removeAll()
         isLoading = true
 
-        let task = Task.detached(priority: .userInitiated) {
-            LivePhotoService.fetchLocalLivePhotos(includeHidden: showHidden) { batch in
-                Task { @MainActor in
+        // Phase 1: fetch PHAssets immediately so the list appears once with no row jumping
+        let fetched = await Task.detached(priority: .userInitiated) {
+            LivePhotoService.fetchLivePhotoItems(includeHidden: showHidden)
+        }.value
+        guard currentScanID == scanID else { return }
+        items = fetched
+
+        // Phase 2: inspect local availability & sizes in the background, updating rows in place
+        let assets = fetched.map(\.asset)
+        let indexByID = Dictionary(uniqueKeysWithValues: fetched.enumerated().map { ($0.element.id, $0.offset) })
+        let task = Task.detached(priority: .utility) {
+            await LivePhotoService.inspectResources(for: assets) { batch in
+                await MainActor.run {
                     guard currentScanID == scanID else { return }
-                    items.append(contentsOf: batch)
+                    for (id, result) in batch {
+                        guard let idx = indexByID[id], idx < items.count, items[idx].id == id else { continue }
+                        items[idx].isInspected = true
+                        if let sizes = result {
+                            items[idx].photoSize = sizes.photo
+                            items[idx].videoSize = sizes.video
+                            items[idx].isLocal = true
+                        } else {
+                            items[idx].isLocal = false
+                        }
+                    }
                 }
             }
         }
         loadTask = task
         await task.value
         if currentScanID == scanID {
+            let nonLocalIDs = Set(items.filter { $0.isInspected && !$0.isLocal }.map(\.id))
+            if !nonLocalIDs.isEmpty {
+                selectedIDs.subtract(nonLocalIDs)
+                items.removeAll { nonLocalIDs.contains($0.id) }
+            }
             isLoading = false
         }
     }
@@ -363,9 +400,12 @@ private struct SettingsView: View {
             Form {
                 Section {
                     Toggle("Mover originales a Eliminado recientemente", isOn: $moveOriginalsToRecentlyDeleted)
+                }
+
+                Section {
                     Toggle("Incluir fotos ocultas", isOn: $includeHidden)
                 } footer: {
-                    Text("iOS no permite borrar fotos saltándose Eliminado recientemente (30 días). El espacio ocupado aumentará temporalmente hasta vaciar esa carpeta. Las fotos ocultas se conservan como ocultas.")
+                    Text("Si el álbum Oculto está protegido con Face ID en iOS, las apps de terceros no pueden acceder a esas fotos. Las ocultas que se procesen se conservan ocultas.")
                 }
 
                 Section("Álbum de copias") {
@@ -374,6 +414,11 @@ private struct SettingsView: View {
                         TextField("Nombre del álbum", text: $albumName)
                             .textInputAutocapitalization(.sentences)
                     }
+                }
+
+                Section {
+                } footer: {
+                    Text("iOS no permite borrar fotos saltándose Eliminado recientemente (30 días). El espacio ocupado aumentará temporalmente hasta vaciar esa carpeta.")
                 }
             }
             .navigationTitle("Ajustes")

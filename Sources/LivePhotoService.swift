@@ -6,8 +6,10 @@ import UIKit
 struct LivePhotoItem: Identifiable {
     let id: String
     let asset: PHAsset
-    let photoSize: Int64
-    let videoSize: Int64
+    var photoSize: Int64 = 0
+    var videoSize: Int64 = 0
+    var isInspected = false
+    var isLocal = true
 
     var totalSize: Int64 { photoSize + videoSize }
     var estimatedSavings: Int64 { max(0, videoSize) }
@@ -32,11 +34,7 @@ enum LivePhotoService {
         return status
     }
 
-    static func fetchLocalLivePhotos(
-        includeHidden: Bool = false,
-        batchSize: Int = 25,
-        onBatch: @escaping ([LivePhotoItem]) -> Void
-    ) {
+    static func fetchLivePhotoItems(includeHidden: Bool = false) -> [LivePhotoItem] {
         let options = PHFetchOptions()
         options.includeHiddenAssets = includeHidden
         options.predicate = NSPredicate(
@@ -46,28 +44,40 @@ enum LivePhotoService {
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
 
         let assets = PHAsset.fetchAssets(with: .image, options: options)
-        var batch: [LivePhotoItem] = []
+        var items: [LivePhotoItem] = []
+        items.reserveCapacity(assets.count)
+        assets.enumerateObjects { asset, _, _ in
+            items.append(LivePhotoItem(id: asset.localIdentifier, asset: asset))
+        }
+        return items
+    }
+
+    static func inspectResources(
+        for assets: [PHAsset],
+        batchSize: Int = 25,
+        onBatch: @escaping ([String: (photo: Int64, video: Int64)?]) async -> Void
+    ) async {
+        var batch: [String: (photo: Int64, video: Int64)?] = [:]
         batch.reserveCapacity(batchSize)
 
-        assets.enumerateObjects { asset, _, stop in
-            if Task.isCancelled {
-                stop.pointee = true
-                return
+        for asset in assets {
+            if Task.isCancelled { return }
+            if let pair = extractLocalPair(for: asset) {
+                batch[asset.localIdentifier] = (
+                    photo: resourceFileSize(pair.photo),
+                    video: resourceFileSize(pair.video)
+                )
+            } else {
+                batch[asset.localIdentifier] = .some(nil)
             }
-            guard let pair = extractLocalPair(for: asset) else { return }
-            batch.append(LivePhotoItem(
-                id: asset.localIdentifier,
-                asset: asset,
-                photoSize: resourceFileSize(pair.photo),
-                videoSize: resourceFileSize(pair.video)
-            ))
+
             if batch.count >= batchSize {
-                onBatch(batch)
+                await onBatch(batch)
                 batch.removeAll(keepingCapacity: true)
             }
         }
         if !batch.isEmpty && !Task.isCancelled {
-            onBatch(batch)
+            await onBatch(batch)
         }
     }
 
