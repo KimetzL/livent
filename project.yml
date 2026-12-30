@@ -9,15 +9,15 @@ targets:
     platform: iOS
     sources:
       - path: Sources
-    info:
-      path: Info.plist
+      - path: Assets.xcassets
     settings:
       base:
         PRODUCT_NAME: Livent
         PRODUCT_BUNDLE_IDENTIFIER: com.local.livent
-        INFOPLIST_FILE: Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: "YES"
         INFOPLIST_KEY_CFBundleDisplayName: "Liven't"
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Liven't necesita acceso a tus fotos para detectar Live Photos locales, guardar su versión estática sin recomprimir y mover los originales a Eliminado recientemente."
         INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: "YES"
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait"
