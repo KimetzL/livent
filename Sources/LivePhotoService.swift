@@ -150,15 +150,21 @@ enum LivePhotoService {
             targetAlbums.append(extraAlbum)
         }
 
-        var created = false
         try await PHPhotoLibrary.shared().performChanges {
-            guard let request = PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: tempURL) else {
-                return
+            let options = PHAssetResourceCreationOptions()
+            if !pair.photo.originalFilename.isEmpty {
+                options.originalFilename = pair.photo.originalFilename
             }
-            created = true
+            if !pair.photo.uniformTypeIdentifier.isEmpty {
+                options.uniformTypeIdentifier = pair.photo.uniformTypeIdentifier
+            }
+
+            let request = PHAssetCreationRequest.forAsset()
+            request.addResource(with: .photo, fileURL: tempURL, options: options)
             request.creationDate = item.asset.creationDate
             request.location = item.asset.location
             request.isFavorite = item.asset.isFavorite
+            request.isHidden = item.asset.isHidden
 
             guard let placeholder = request.placeholderForCreatedAsset else { return }
             let assets = [placeholder] as NSArray
@@ -166,7 +172,6 @@ enum LivePhotoService {
                 PHAssetCollectionChangeRequest(for: album)?.addAssets(assets)
             }
         }
-        guard created else { throw LivePhotoError.creationFailed }
 
         return originalTotal > 0 ? max(0, originalTotal - extractedSize) : item.estimatedSavings
     }
