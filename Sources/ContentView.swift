@@ -12,24 +12,32 @@ struct LiventApp: App {
 }
 
 struct ContentView: View {
-    private static let excludedKey = "excludedLivePhotoIDs"
-
     @State private var authStatus: PHAuthorizationStatus = .notDetermined
     @State private var items: [LivePhotoItem] = []
-    @State private var excludedIDs: Set<String> = Set(
-        UserDefaults.standard.stringArray(forKey: Self.excludedKey) ?? []
-    )
+    @State private var selectedIDs: Set<String> = []
+    @State private var moveOriginalsToRecentlyDeleted = true
+    @State private var addToAlbum = false
+    @State private var albumName = "Liven't"
+    @State private var showConfirmation = false
     @State private var isLoading = false
     @State private var isProcessing = false
     @State private var progress: (current: Int, total: Int) = (0, 0)
     @State private var alertMessage: String?
 
     private var selectedItems: [LivePhotoItem] {
-        items.filter { !excludedIDs.contains($0.id) }
+        items.filter { selectedIDs.contains($0.id) }
+    }
+
+    private var allSelected: Bool {
+        !items.isEmpty && selectedIDs.count == items.count
     }
 
     private var totalEstimatedSavings: Int64 {
         selectedItems.reduce(0) { $0 + $1.estimatedSavings }
+    }
+
+    private var trimmedAlbumName: String {
+        albumName.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     var body: some View {
@@ -65,6 +73,14 @@ struct ContentView: View {
                     await loadPhotos()
                 }
             }
+            .alert("Confirmar limpieza", isPresented: $showConfirmation) {
+                Button("Cancelar", role: .cancel) {}
+                Button("Limpiar", role: moveOriginalsToRecentlyDeleted ? .destructive : nil) {
+                    Task { await runCleanup() }
+                }
+            } message: {
+                Text(confirmationMessage)
+            }
             .alert("Resultado", isPresented: Binding(
                 get: { alertMessage != nil },
                 set: { if !$0 { alertMessage = nil } }
@@ -76,18 +92,32 @@ struct ContentView: View {
         }
     }
 
+    private var confirmationMessage: String {
+        var lines = [
+            "Se convertirán \(selectedItems.count) Live Photos en imágenes estáticas.",
+            "Ahorro estimado: \(formatBytes(totalEstimatedSavings)).",
+            moveOriginalsToRecentlyDeleted
+                ? "Los originales se moverán a Eliminado recientemente (30 días)."
+                : "Los originales se conservarán en tu galería."
+        ]
+        if addToAlbum, !trimmedAlbumName.isEmpty {
+            lines.append("Las copias se añadirán también al álbum \"\(trimmedAlbumName)\".")
+        }
+        return lines.joined(separator: "\n")
+    }
+
     private var mainContent: some View {
         VStack(spacing: 0) {
             List {
                 Section {
-                    Label {
-                        Text("Al limpiar, los originales van a **Eliminado recientemente** durante 30 días. El espacio ocupado **aumentará temporalmente** hasta vaciar esa carpeta.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    } icon: {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
+                    Toggle("Mover originales a Eliminado recientemente", isOn: $moveOriginalsToRecentlyDeleted)
+                    Toggle("Añadir copias a un álbum", isOn: $addToAlbum)
+                    if addToAlbum {
+                        TextField("Nombre del álbum", text: $albumName)
+                            .textInputAutocapitalization(.sentences)
                     }
+                } footer: {
+                    Text("iOS no permite borrar fotos saltándose Eliminado recientemente (30 días). El espacio ocupado aumentará temporalmente hasta vaciar esa carpeta.")
                 }
 
                 if items.isEmpty && !isLoading {
@@ -97,7 +127,7 @@ struct ContentView: View {
                         description: Text("Las fotos en iCloud no descargadas se omiten automáticamente.")
                     )
                 } else {
-                    Section("\(selectedItems.count) de \(items.count) seleccionadas · ahorro est. \(formatBytes(totalEstimatedSavings))") {
+                    Section {
                         ForEach(items) { item in
                             HStack(spacing: 12) {
                                 AssetThumbnail(asset: item.asset)
@@ -115,16 +145,26 @@ struct ContentView: View {
                                 Spacer()
 
                                 Button {
-                                    toggleExclusion(item.id)
+                                    toggleSelection(item.id)
                                 } label: {
-                                    Image(systemName: excludedIDs.contains(item.id) ? "circle" : "checkmark.circle.fill")
+                                    Image(systemName: selectedIDs.contains(item.id) ? "checkmark.circle.fill" : "circle")
                                         .font(.title3)
-                                        .foregroundStyle(excludedIDs.contains(item.id) ? Color.secondary : Color.accentColor)
+                                        .foregroundStyle(selectedIDs.contains(item.id) ? Color.accentColor : Color.secondary)
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel(excludedIDs.contains(item.id) ? "Incluir foto" : "Excluir foto")
+                                .accessibilityLabel(selectedIDs.contains(item.id) ? "Deseleccionar foto" : "Seleccionar foto")
                             }
-                            .opacity(excludedIDs.contains(item.id) ? 0.55 : 1)
+                            .opacity(selectedIDs.contains(item.id) ? 1 : 0.6)
+                        }
+                    } header: {
+                        HStack {
+                            Text("\(selectedItems.count) de \(items.count) · ahorro est. \(formatBytes(totalEstimatedSavings))")
+                            Spacer()
+                            Button(allSelected ? "Deseleccionar todo" : "Seleccionar todo") {
+                                toggleAllSelection()
+                            }
+                            .font(.caption.weight(.semibold))
+                            .textCase(nil)
                         }
                     }
                 }
@@ -144,7 +184,7 @@ struct ContentView: View {
                 }
 
                 Button {
-                    Task { await runCleanup() }
+                    showConfirmation = true
                 } label: {
                     Text(isProcessing
                          ? "Limpiando…"
@@ -167,8 +207,7 @@ struct ContentView: View {
         }.value
         items = fetched
         let validIDs = Set(fetched.map(\.id))
-        excludedIDs.formIntersection(validIDs)
-        UserDefaults.standard.set(Array(excludedIDs), forKey: Self.excludedKey)
+        selectedIDs.formIntersection(validIDs)
     }
 
     private func runCleanup() async {
@@ -177,7 +216,11 @@ struct ContentView: View {
 
         isProcessing = true
         progress = (0, targets.count)
-        let report = await LivePhotoService.process(items: targets) { current, total in
+        let report = await LivePhotoService.process(
+            items: targets,
+            moveOriginalsToRecentlyDeleted: moveOriginalsToRecentlyDeleted,
+            targetAlbumName: addToAlbum ? trimmedAlbumName : nil
+        ) { current, total in
             progress = (current, total)
         }
         isProcessing = false
@@ -185,7 +228,9 @@ struct ContentView: View {
         var lines = [
             "Reemplazadas: \(report.replaced)",
             "Omitidas: \(report.skipped)",
-            "Ahorro real est. tras vaciar Eliminado recientemente: \(formatBytes(report.savedBytes))"
+            moveOriginalsToRecentlyDeleted
+                ? "Ahorro real est. tras vaciar Eliminado recientemente: \(formatBytes(report.savedBytes))"
+                : "Originales conservados (ahorro est. cuando los borres: \(formatBytes(report.savedBytes)))"
         ]
         if let error = report.error {
             lines.append(error)
@@ -194,13 +239,20 @@ struct ContentView: View {
         await loadPhotos()
     }
 
-    private func toggleExclusion(_ id: String) {
-        if excludedIDs.contains(id) {
-            excludedIDs.remove(id)
+    private func toggleSelection(_ id: String) {
+        if selectedIDs.contains(id) {
+            selectedIDs.remove(id)
         } else {
-            excludedIDs.insert(id)
+            selectedIDs.insert(id)
         }
-        UserDefaults.standard.set(Array(excludedIDs), forKey: Self.excludedKey)
+    }
+
+    private func toggleAllSelection() {
+        if allSelected {
+            selectedIDs.removeAll()
+        } else {
+            selectedIDs = Set(items.map(\.id))
+        }
     }
 
     private func formatBytes(_ bytes: Int64) -> String {

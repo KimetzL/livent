@@ -57,6 +57,8 @@ enum LivePhotoService {
 
     static func process(
         items: [LivePhotoItem],
+        moveOriginalsToRecentlyDeleted: Bool = true,
+        targetAlbumName: String? = nil,
         onProgress: @escaping @MainActor (Int, Int) -> Void
     ) async -> CleanupReport {
         var report = CleanupReport()
@@ -68,6 +70,18 @@ enum LivePhotoService {
             let needed = ByteCountFormatter.string(fromByteCount: requiredBytes, countStyle: .file)
             report.error = "Espacio libre insuficiente (se requieren al menos \(needed))."
             return report
+        }
+
+        let destinationAlbum: PHAssetCollection?
+        if let trimmed = targetAlbumName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !trimmed.isEmpty {
+            destinationAlbum = try? await findOrCreateAlbum(named: trimmed)
+            if destinationAlbum == nil {
+                report.error = "No se pudo abrir ni crear el álbum \"\(trimmed)\"."
+                return report
+            }
+        } else {
+            destinationAlbum = nil
         }
 
         await MainActor.run { UIApplication.shared.isIdleTimerDisabled = true }
@@ -82,7 +96,7 @@ enum LivePhotoService {
             await onProgress(index + 1, items.count)
 
             do {
-                let saved = try await replaceSingle(item)
+                let saved = try await replaceSingle(item, extraAlbum: destinationAlbum)
                 report.replaced += 1
                 report.savedBytes += saved
                 originalsToDelete.append(item.asset)
@@ -91,7 +105,7 @@ enum LivePhotoService {
             }
         }
 
-        guard !originalsToDelete.isEmpty else { return report }
+        guard moveOriginalsToRecentlyDeleted, !originalsToDelete.isEmpty else { return report }
 
         do {
             try await PHPhotoLibrary.shared().performChanges {
@@ -104,7 +118,10 @@ enum LivePhotoService {
         return report
     }
 
-    private static func replaceSingle(_ item: LivePhotoItem) async throws -> Int64 {
+    private static func replaceSingle(
+        _ item: LivePhotoItem,
+        extraAlbum: PHAssetCollection?
+    ) async throws -> Int64 {
         guard let pair = extractLocalPair(for: item.asset) else {
             throw LivePhotoError.missingLocalPair
         }
@@ -127,7 +144,11 @@ enum LivePhotoService {
             throw LivePhotoError.notSmaller
         }
 
-        let editableAlbums = editableAlbumsContaining(item.asset)
+        var targetAlbums = editableAlbumsContaining(item.asset)
+        if let extraAlbum,
+           !targetAlbums.contains(where: { $0.localIdentifier == extraAlbum.localIdentifier }) {
+            targetAlbums.append(extraAlbum)
+        }
 
         var created = false
         try await PHPhotoLibrary.shared().performChanges {
@@ -141,13 +162,33 @@ enum LivePhotoService {
 
             guard let placeholder = request.placeholderForCreatedAsset else { return }
             let assets = [placeholder] as NSArray
-            for album in editableAlbums {
+            for album in targetAlbums {
                 PHAssetCollectionChangeRequest(for: album)?.addAssets(assets)
             }
         }
         guard created else { throw LivePhotoError.creationFailed }
 
         return originalTotal > 0 ? max(0, originalTotal - extractedSize) : item.estimatedSavings
+    }
+
+    private static func findOrCreateAlbum(named title: String) async throws -> PHAssetCollection {
+        let fetchOptions = PHFetchOptions()
+        fetchOptions.predicate = NSPredicate(format: "title == %@", title)
+        let existing = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: fetchOptions)
+        if let album = existing.firstObject {
+            return album
+        }
+
+        var localID: String?
+        try await PHPhotoLibrary.shared().performChanges {
+            let request = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: title)
+            localID = request.placeholderForCreatedAssetCollection.localIdentifier
+        }
+        guard let localID,
+              let created = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [localID], options: nil).firstObject else {
+            throw LivePhotoError.creationFailed
+        }
+        return created
     }
 
     private static func extractLocalPair(
